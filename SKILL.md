@@ -1,7 +1,7 @@
 ---
 name: obsidian-librarian
 description: "Use when archiving bare URLs or Obsidian: payloads. Delegate links, files, text and code to the library."
-version: 1.3.3
+version: 1.4.0
 platforms: [windows, linux, macos]
 metadata:
   hermes:
@@ -27,11 +27,13 @@ For archive requests the parent immediately calls `delegate_task`, passes the ex
 
 The parent must not fetch/analyze the source, inspect/modify the vault, generate the note, or bypass delegation after failure. Maintenance or review of this skill itself is not an archive request and may be performed directly.
 
-Use one leaf worker per independent source; group variants of the same source in one worker to prevent competing writes. Workers execute the procedure themselves, without redelegation. Await asynchronous results without polling and relay a brief verified outcome. If a worker fails, use a bounded recovery worker with prior findings where useful; never claim completion from an unverified result.
+If a worker returns `saved-incomplete` because the local extractor itself failed (connection refused / timeout on localhost, not a site block), the parent repairs the extractor per `blocked-page-recovery` → "is it the site or our own extractor?", checks `web_extract` on a known page, then dispatches a recovery worker to replace the incomplete note. Repairing infrastructure is not source inspection. Don't offer the browser as the fix for a dead local service.
+
+Use one leaf worker per independent source; group variants of the same source in one worker to prevent competing writes. Workers execute the procedure themselves, without redelegation. Await asynchronous results without polling and relay a brief verified outcome. If a worker fails, use a bounded recovery worker with prior findings where useful; never claim completion from an unverified result. If the worker reports that it skipped the read-back, the parent may run a single file-existence check on the returned path (e.g. `search_files` with target=files) before relaying. That is verification, not vault inspection. Tell workers that Reddit `/s/` share links resolve fine through `web_extract`, and to take the post ID from the comment permalinks without constructing a canonical URL.
 
 ## Configuration
 
-Load `references/config.md` and `templates/note-template.md` before saving. Configuration governs vault path, library folder, language and tags. If the vault path is `SET_ME`, stop rather than guess. Preserve the user's configured path during upgrades. The default-profile installation does not authorize changes to another Hermes profile.
+Load `references/config.md` and `templates/note-template.md` before saving. Configuration governs vault path, library root, category folders, tag vocabulary and language. If the vault path is `SET_ME`, stop rather than guess. Preserve the user's configured path during upgrades. The default-profile installation does not authorize changes to another Hermes profile.
 
 ## Worker procedure
 
@@ -57,7 +59,7 @@ Jina (`https://r.jina.ai/<ORIGINAL_URL>`) is optional, not guaranteed. Use it on
 
 **Browser use requires explicit user permission.** The user's browser is their real profile with live authenticated sessions — never open it autonomously to inspect an archive source. If `web_extract` and the Jina proxy (when permitted) both fail, stop and save an explicitly incomplete note with the observed blocker, then tell the user the browser route exists and let them approve it for a retry. This overrides any recovery ladder that suggests the browser as an automatic next step.
 
-For GitHub repositories, if `web_extract` fails (e.g. keyless extractor 403), read the README and metadata via the public GitHub API with a short timeout (`curl -4 -s -m 15 -H "Accept: application/vnd.github.raw" https://api.github.com/repos/<owner>/<repo>/readme`, plus `/repos/<owner>/<repo>` and `/releases?per_page=2` for licence, stars, push/release dates); save to scratch files and read them, rather than opening a browser. For YouTube descriptions (resource links, chapters) use `yt-dlp -4 --ignore-config --skip-download --socket-timeout 8 --print description <URL>` under an outer timeout.
+For GitHub repositories, if `web_extract` fails (e.g. keyless extractor 403), read the README and metadata via the public GitHub API with a short timeout (`curl -4 -s -m 15 -H "Accept: application/vnd.github.raw" https://api.github.com/repos/<owner>/<repo>/readme`, plus `/repos/<owner>/<repo>` and `/releases?per_page=2` for licence, stars, push/release dates); save to scratch files and read them, rather than opening a browser.
 
 Follow an underlying source when the supplied page is just a wrapper. Search may identify missing metadata but snippets alone are not a substitute for inspecting content.
 
@@ -65,29 +67,22 @@ For local documents use `read_file` (including local PDF/Office text extraction)
 
 For pasted text/code, the payload is the source. Identify language, purpose and important elements, distinguishing observed behavior from inference.
 
-### YouTube transcript recovery
+### Reddit
 
-Retrieve subtitle text only; do not download video/audio or initiate transcription without separate user authorization. When ordinary extraction fails, force IPv4 per process, never globally. The tested route is bounded yt-dlp:
+Reddit is the most common source. Share links (`/s/...`) resolve fine through `web_extract`; take the post ID from comment permalinks, never construct a canonical URL. The inline `web_extract` result is head+tail truncated and the comments sit in the omitted middle: always `read_file` the full saved page from the footer path, starting around the `Comments Section` marker. Reddit's `.json` endpoints return 403 — don't use them. Summarize the post, then add a short «Из комментариев» point (or two) with genuinely useful corrections, caveats, workarounds or links from top comments, attributed as commenters' claims. Skip comment noise; omit the point if comments add nothing.
 
-```text
-yt-dlp -4 --ignore-config --socket-timeout 8 --retries 0 --extractor-retries 0 --extractor-args 'youtube:player_client=android' --write-auto-subs --sub-langs en --sub-format srv3 --skip-download <URL>
-```
+### YouTube
 
-Use a dedicated scratch output directory and an outer process timeout. Adapt subtitle language to available tracks; do not assume every video has English captions. Inspect the actual subtitle text, label automatic captions, and verify no media file was created. Empty timed-text responses do not prove subtitles are absent. Clean only generated scratch files after a verified archive; never delete user originals.
+Subtitle text only: never download video/audio or start transcription without separate user authorization. Force IPv4 per child process (`-4`), never globally; always use short socket timeouts plus an outer process timeout (20–30 s) and a dedicated scratch dir. Preserve the exact original URL (timestamps included); parse the video ID separately for retrieval and dedup. Aim for ~1 minute on the happy path: one bounded retrieval, one verification pass, no browser. This path still obeys delegation, config/template loading, dedup and provenance rules.
 
-### Lean fast path for YouTube notes (preferred)
-
-Prefer a single bounded transcript retrieval and one verification pass rather than repeated inspection loops. Aim for roughly one minute on the happy path; this is a target, not a guarantee. This path runs before generic URL extraction, but does not bypass delegation, configuration/template loading, duplicate checks, provenance or safe updates.
-
-1. Preserve the exact original URL, including timestamps. Parse a separate video ID for retrieval and deduplication. If `youtube_transcript_api` is available, use `YouTubeTranscriptApi().fetch(VIDEO_ID, languages=[...])` with available/preferred caption languages, and join the returned snippet text with newlines (one snippet per line): `read_file` truncates very long single lines, so a one-line transcript cannot be read in full without a reformatting step. Configure HTTP connect/read timeouts and an outer process timeout (20–30 seconds). Where IPv6 stalls, force IPv4 only in that child process. Do not install into Hermes's runtime or global Python: use an isolated environment if needed, or skip directly to the existing yt-dlp fallback. A missing package is not evidence of missing captions.
-2. Retrieve title and channel from the YouTube oEmbed endpoint using a properly URL-encoded query and a short timeout; do not open a browser on the happy path. oEmbed does not provide duration: omit it unless another inspected source supplies it. Optional Jina must obey the public-URL, configured-key and timeout rules above.
-3. Read the actual transcript, then write a grounded summary (normally 3–7 points), `type: video`, and configured note/tag languages. Label automatic captions when applicable. Use one write or targeted update and one read-back verification; retain exact provenance and existing annotations.
-
-On timeout, API error, access block, unavailable language, missing dependency, empty transcript or absent captions, try the bounded subtitle-only yt-dlp route above within the overall retrieval budget. If both routes fail, save an explicitly incomplete note with the observed reason; never download media as an implicit fallback.
+1. **Transcript:** if `youtube_transcript_api` is available (isolated env only — never install into Hermes's or global Python), `YouTubeTranscriptApi().fetch(VIDEO_ID, languages=[...])`, joining snippets with newlines (one per line — `read_file` truncates very long lines). A missing package is not evidence of missing captions.
+2. **Fallback** on timeout/error/block/empty/missing dependency/unavailable language: `yt-dlp -4 --ignore-config --socket-timeout 8 --retries 0 --extractor-retries 0 --extractor-args 'youtube:player_client=android' --write-auto-subs --sub-langs en --sub-format srv3 --skip-download <URL>`; adapt `--sub-langs` to available tracks. Empty timed-text doesn't prove captions are absent. Verify no media file was created.
+3. **Metadata:** title/channel via oEmbed (URL-encoded query, short timeout; no duration — omit unless inspected elsewhere). Description, resource links, chapters: `yt-dlp -4 --ignore-config --skip-download --socket-timeout 8 --print description <URL>`.
+4. Read the actual transcript, label automatic captions, `type: video`, one write + one read-back. If both transcript routes fail, save an explicitly `saved-incomplete` note with the observed reason. Clean only generated scratch files after a verified archive.
 
 ### 4. Preserve originals durably
 
-Use `<vault_path>/<library_folder>/Attachments/` for archived originals, unless the configured policy specifies another durable location. Do not leave an archived attachment dependent solely on a Telegram/Hermes cache path.
+Use `<vault_path>/<library_root>/Attachments/` for archived originals, unless the configured policy specifies another durable location. Do not leave an archived attachment dependent solely on a Telegram/Hermes cache path.
 
 - Copy supplied temporary attachments into the durable folder without moving/deleting the original. Use sanitized filenames with a content-hash suffix to avoid collisions; reuse an identical archived file. Verify copied bytes with a hash and record both original path and durable relative link.
 - Stable local files may remain indexed in place when suitable; record that the original is external to the vault. Ask before copying unusually large files (over 25 MB), directories, or client media. If copying is blocked, save an honest index note marked `original-not-preserved`, not a claim of durable archival.
@@ -96,7 +91,11 @@ Use `<vault_path>/<library_folder>/Attachments/` for archived originals, unless 
 
 ### 5. Classify and connect
 
-Determine title, source, type, primary subject, language, and 3–8 useful tags. Include author and publication date only when observed. Use configured tag limits if lower.
+Determine title, source, type, primary subject, language, category folder and tags. Include author and publication date only when observed.
+
+**Category folder:** pick exactly one folder from `categories` in config by the item's primary subject (what it is about, not where it was posted). If none genuinely fits, create one new folder named as a broad life/interest area (same breadth as the existing ones, English, Title Case — never a narrow topic like `Upscalers` or `Hermes`), add it to `categories` in config with a one-line scope, and report `created folder: <name>` in the result. Never use a catch-all `Misc`.
+
+**Tags:** 1–4 tags from the config `tag_vocabulary`, plus at most 2 free tags for specific named things (tool, model, game, city). Before inventing a free tag, search existing library frontmatter and reuse an existing spelling. Don't tag the source platform (`reddit`, `github`, `instagram`) — that's in `source`. Lowercase-kebab only.
 
 Search for a few genuinely related existing notes. Only link confirmed existing targets; omit the Related section when nothing is a strong match. Do not create placeholder notes or generic indexes.
 
@@ -108,7 +107,7 @@ Required frontmatter: `title`, `source`, `type`, `status`, `date_added`, `tags`.
 
 Use a short grounded summary and normally 3–7 high-information points. Include concrete usefulness only when supported, and relevant caveats. Do not invent missing metadata, independent verification, source claims or personal motivations. Preserve the exact original locator in both frontmatter and Source section. Include a separately observed canonical URL without discarding the original. Distinguish source assertions from independently verified facts.
 
-Prefer a clean human-readable title for the filename. Remove invalid filename characters; resolve unrelated collisions with a source label rather than overwriting. Store notes under the configured library folder, not in arbitrary vault locations.
+Prefer a clean human-readable title for the filename. Remove invalid filename characters; resolve unrelated collisions with a source label rather than overwriting. Store notes at `<vault_path>/<library_root>/<Category>/`, never elsewhere. Duplicate search covers all category folders. Pre-edit backups go to `<vault_path>/.backups/library-legacy/` (hidden from Obsidian), never inside the library.
 
 ### 7. Verify and return
 
@@ -120,4 +119,4 @@ Read the note back and verify:
 - Wikilinks and attachment targets exist; copied originals match their hashes, and full pasted payloads were preserved.
 - No unrelated files were overwritten, user originals deleted, or video/audio downloaded.
 
-Return only status (saved/updated/already existed/failed), title, absolute and relative note path, 2–5 main tags, verification outcome, and a short concrete warning if needed. The parent relays a concise result, not the full note unless requested.
+Return only status (saved/updated/already existed/failed), title, absolute and relative note path, category, 2–5 main tags, `created folder: <name>` if one was created, verification outcome, and a short concrete warning if needed. The parent relays a concise result, not the full note unless requested.

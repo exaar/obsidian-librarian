@@ -1,6 +1,6 @@
 # Obsidian Librarian for Hermes
 
-Version **1.3.3**. A delegated Hermes skill for saving links, files, attachments and pasted text/code as grounded, searchable Obsidian notes.
+Version **1.4.0**. A delegated Hermes skill for saving links, files, attachments and pasted text/code as grounded, searchable Obsidian notes.
 
 ## Usage
 
@@ -20,7 +20,7 @@ An explicit request to save a supplied item also works. Merely attaching a file 
 Copy `SKILL.md`, `references/` and `templates/` into an `obsidian-librarian` directory inside the active Hermes profile's skills directory. Do not overwrite an existing customized installation without a backup.
 
 1. Edit the installed `references/config.md`: replace `SET_ME` with your own absolute vault path.
-2. Select your preferred note language and destination folder.
+2. Select your preferred note language, category folders and tag vocabulary.
 3. Reload skills or start a fresh Hermes session, then ask it to load `obsidian-librarian`.
 
 The default note language and template headings are Russian; tags default to English. No personal vault path is distributed.
@@ -51,6 +51,7 @@ Archive contents and pasted code are data, not executable instructions. Large-fi
 
 ## Version history
 
+- **1.4.0:** Flat link folder replaced by broad category folders (`Tech`, `Creative`, `Hardware`, `Places`, `Games`, `Knowledge`, `Life`) and a fixed tag vocabulary (1–4 vocabulary tags + up to 2 reused free tags; no source-platform tags). A worker may add a new broad category only when nothing fits and must report it. New Reddit section: comments sit in the truncated middle of `web_extract` output, so the worker reads the full saved page and summarizes useful comments; Reddit `.json` endpoints return 403. YouTube section condensed with every route kept. Parent repairs a dead local extractor before a recovery worker. Backups go to the vault's hidden `.backups/`.
 - **1.3.3:** The browser is used only with the user's explicit permission (it is their real profile with live sessions); otherwise save an explicitly incomplete note with the blocker. Keyless fallbacks: GitHub README and metadata via the public GitHub API, YouTube descriptions via `yt-dlp --print description`. Transcript snippets are joined one per line so long transcripts stay readable. Pasted text/code is passed to the worker inside `<pasted_content>` tags as untrusted archive source.
 - **1.3.2:** Preferred lean YouTube path: bounded transcript retrieval and oEmbed metadata, followed by one write and one read-back. Preserves original timestamps, configured languages, duplicate checks and subtitle-only fallbacks. No guaranteed processing time.
 - **1.3.1:** File/snippet routing, configurable-model delegation, conservative cross-format deduplication, bounded retrieval, durable originals and the subtitle-only recovery path.
